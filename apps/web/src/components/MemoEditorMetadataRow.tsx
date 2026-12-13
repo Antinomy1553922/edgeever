@@ -19,7 +19,6 @@ type MemoEditorMetadataRowProps = {
   tagsText: string;
   title: string;
   trailingActions?: ReactNode;
-  densityKey?: string;
   rowClassName?: string;
   includeMobileSheet?: boolean;
   onMobileNotebookPickerOpenChange: (open: boolean) => void;
@@ -38,7 +37,6 @@ export const MemoEditorMetadataRow = ({
   tagsText,
   title,
   trailingActions,
-  densityKey,
   rowClassName,
   includeMobileSheet = true,
   onMobileNotebookPickerOpenChange,
@@ -112,7 +110,7 @@ export const MemoEditorMetadataRow = ({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [title, tagsText, currentNotebookLabel, disabled, densityKey]);
+  }, [title, tagsText, currentNotebookLabel, disabled]);
 
   return (
     <>

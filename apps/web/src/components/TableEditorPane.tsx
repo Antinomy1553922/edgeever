@@ -5,7 +5,7 @@ import { AI_ASSISTANT_LAUNCHER_POSITION } from "@/lib/ai-assistant-launcher";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { CalendarDays, Check, ChevronLeft, Copy, Download, ExternalLink, FileText, Form, Hash, Link2, List, Paperclip, Pencil, Plus, RefreshCw, Sparkles, SquareCheck, Table2, Trash2, Type, X } from "lucide-react";
+import { CalendarDays, Check, ChevronLeft, Copy, Download, ExternalLink, Form, Hash, Link2, List, Paperclip, Pencil, Plus, RefreshCw, Sparkles, SquareCheck, Table2, Trash2, Type, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   addTableField,
@@ -14,14 +14,11 @@ import {
   buildTableDocumentMarkdown,
   createTableId,
   markdownToDoc,
-  MemoCreateSchema,
   parseTableDocument,
   removeTableField,
   removeTableRecord,
-  getTablePageField,
   getTableViews,
   saveTableViews,
-  setTablePageField,
   listTableAttachmentResourceIds,
   TABLE_ATTACHMENT_LIMIT,
   TABLE_FIELD_LIMIT,
@@ -46,7 +43,6 @@ import { AiSidebar, readAiSidebarOpen, writeAiSidebarOpen } from "@/components/a
 import { AiSidebarErrorBoundary } from "@/components/ai-sidebar/AiSidebarErrorBoundary";
 import { IconTooltip } from "@/components/editor/EditorPaneChrome";
 import { MemoTitleInput } from "@/components/MemoTitleInput";
-import { TableCellPopover } from "@/components/TableCellPopover";
 import { TableFormDialog } from "@/components/dialogs/TableFormDialog";
 import { TableViewControls } from "@/components/TableViewControls";
 import { Button } from "@/components/ui/button";
@@ -59,14 +55,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api, ApiRequestError, getConfiguredDesktopApiBaseUrl } from "@/lib/api";
+import { api, getConfiguredDesktopApiBaseUrl } from "@/lib/api";
 import { acknowledgeTableUploads } from "@/lib/table-upload-lifecycle";
 import { copyImageUrlToClipboard } from "@/lib/clipboard";
 import { toDesktopResourceDownloadUrl, toDesktopResourceUrl } from "@/lib/desktop-resources";
 import { EDITOR_LOCAL_SAVE_DELAY_MS, formatShortcutBinding, getNotebookMoveOptions, type ShortcutSettings } from "@/lib/app-helpers";
 import { createLocalEditSession } from "@/components/editor/editor-pane-helpers";
 import { isLocalMemoId } from "@/lib/local-mirror";
-import { canInspectTableCellReadOnly, isExpandableTableEditField } from "@/lib/table-cell-popover";
 import { resolveSafeTableUrl } from "@/lib/table-url";
 import type { EdgeEverRepository } from "@/lib/repository";
 
@@ -76,8 +71,7 @@ type TableEditorPaneProps = {
   repository: EdgeEverRepository;
   readOnly: boolean;
   onBackToList: () => void;
-  onOpenPage?: (tableId: string, recordId: string) => Promise<void>;
-  onSaved: (memo: MemoDetail, syncPages?: boolean) => Promise<void>;
+  onSaved: (memo: MemoDetail) => Promise<void>;
   aiAssistantOpenToken: number;
   shortcutSettings: ShortcutSettings;
   companionAvailable: boolean;
@@ -198,12 +192,6 @@ const FieldHeader = ({
             />
           </label>
         ) : null}
-        {field.type === "text" && !window.edgeeverDesktop?.isAvailable && (
-          <DropdownMenuItem onSelect={() => onChange(setTablePageField(document, field.page ? null : field.id))}>
-            <FileText className="size-4" />
-            {t(field.page ? "structuredTable.disablePages" : "structuredTable.enablePages")}
-          </DropdownMenuItem>
-        )}
         <DropdownMenuItem
           disabled={document.fields.length <= 1}
           onSelect={() => onChange(removeTableField(document, field.id))}
@@ -416,10 +404,8 @@ const RecordCell = ({
   field,
   record,
   active,
-  inspecting,
   readOnly,
   onEdit,
-  onInspect,
   memoId,
   repository,
   onCommit,
@@ -435,10 +421,8 @@ const RecordCell = ({
   field: TableField;
   record: TableRecord;
   active: boolean;
-  inspecting: boolean;
   readOnly: boolean;
   onEdit: (cell: EditingCell | null) => void;
-  onInspect: (cell: EditingCell | null) => void;
   memoId: string;
   repository: EdgeEverRepository;
   onCommit: (value: string) => void;
@@ -455,8 +439,6 @@ const RecordCell = ({
   const text = displayCell(field, value);
   const [draft, setDraft] = useState(text);
   useEffect(() => { if (active) setDraft(text); }, [active, text]);
-  const FieldIcon = FIELD_ICONS[field.type];
-  const canInspectReadOnly = readOnly && canInspectTableCellReadOnly(field, text);
   if (field.type === "attachment") {
     return (
       <AttachmentCell
@@ -481,24 +463,6 @@ const RecordCell = ({
         aria-label={field.name}
         onCheckedChange={(checked) => onChange(updateTableCell(document, record.id, field.id, checked === true))}
       />
-    );
-  }
-  if (inspecting && canInspectReadOnly) {
-    return (
-      <TableCellPopover
-        field={field}
-        icon={FieldIcon}
-        mode="view"
-        value={text}
-        onClose={() => onInspect(null)}
-      >
-        <div
-          aria-hidden="true"
-          className="flex h-8 w-full min-w-36 items-center rounded-md border border-slate-300 bg-slate-50/70 px-2 text-sm text-slate-800"
-        >
-          <span className="truncate">{text}</span>
-        </div>
-      </TableCellPopover>
     );
   }
   if (!active) {
@@ -545,14 +509,8 @@ const RecordCell = ({
       <button
         type="button"
         className="block h-8 w-full min-w-36 truncate rounded-md px-2 text-left text-sm text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 disabled:hover:bg-transparent"
-        disabled={readOnly && !canInspectReadOnly}
-        onClick={() => {
-          if (readOnly) {
-            if (canInspectReadOnly) onInspect({ recordId: record.id, fieldId: field.id });
-            return;
-          }
-          onEdit({ recordId: record.id, fieldId: field.id });
-        }}
+        disabled={readOnly}
+        onClick={() => onEdit({ recordId: record.id, fieldId: field.id })}
       >
         {text && field.type === "select" ? (
           <span className="inline-block max-w-full truncate rounded-md bg-muted px-2 py-0.5 align-middle text-xs font-medium text-foreground">{text}</span>
@@ -580,34 +538,11 @@ const RecordCell = ({
       </select>
     );
   }
-  if (isExpandableTableEditField(field)) {
-    return (
-      <TableCellPopover
-        field={field}
-        icon={FieldIcon}
-        mode="edit"
-        value={draft}
-        onChange={(next) => {
-          setDraft(next);
-          onDraft(next);
-        }}
-        onCommit={onCommit}
-        onClose={() => onEdit(null)}
-      >
-        <div
-          aria-hidden="true"
-          className="flex h-8 w-full min-w-36 items-center rounded-md border border-slate-300 bg-slate-50/70 px-2 text-sm text-slate-800"
-        >
-          <span className="truncate">{draft || "—"}</span>
-        </div>
-      </TableCellPopover>
-    );
-  }
   return (
     <input
       autoFocus
       className={`${controlClassName} w-full min-w-36`}
-      type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
+      type={field.type === "number" ? "number" : field.type === "date" ? "date" : field.type === "url" ? "url" : "text"}
       value={draft}
       aria-label={field.name}
       onChange={(event) => {
@@ -616,7 +551,6 @@ const RecordCell = ({
       }}
       onBlur={() => onCommit(draft)}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Enter") {
           event.preventDefault();
           onCommit(draft);
@@ -633,7 +567,6 @@ export const TableEditorPane = ({
   repository,
   readOnly,
   onBackToList,
-  onOpenPage,
   onSaved,
   aiAssistantOpenToken,
   shortcutSettings,
@@ -648,7 +581,6 @@ export const TableEditorPane = ({
   const [document, setDocument] = useState<TableDocument | null>(parsed);
   const [selectedViewId, setSelectedViewId] = useState(() => readTableViewSelection(memo.id));
   const [editing, setEditing] = useState<EditingCell | null>(null);
-  const [inspecting, setInspecting] = useState<EditingCell | null>(null);
   const draftRef = useRef("");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -680,9 +612,6 @@ export const TableEditorPane = ({
   const pendingUploadIdsRef = useRef(new Set<string>());
   const [attachmentUploads, setAttachmentUploads] = useState<Map<string, AttachmentUploadState>>(() => new Map());
   const savingRef = useRef(false);
-  const pendingSave = useRef<Promise<boolean> | null>(null);
-  const [opening, setOpening] = useState<string | null>(null);
-  const openingRef = useRef(false);
   const savedDraftRef = useRef<TableDraft | null>(parsed ? { title: memo.title ?? "", document: parsed } : null);
   const saveRef = useRef<() => void>(() => undefined);
   titleRef.current = title;
@@ -725,10 +654,6 @@ export const TableEditorPane = ({
     if (dirty) saveRef.current();
   }, [aiAssistantOpenToken, dirty, formOpen, readOnly, setAiSidebarOpen]);
 
-  useEffect(() => {
-    setInspecting(null);
-  }, [memo.id, readOnly]);
-
   const changeDocument = (next: TableDocument) => {
     setDocument(next);
     documentRef.current = next;
@@ -740,20 +665,6 @@ export const TableEditorPane = ({
     const current = documentRef.current;
     const cell = editingRef.current;
     if (!current || !cell) return;
-    const pageField = getTablePageField(current);
-    if (pageField && pageField.id === cell.fieldId && !MemoCreateSchema.shape.title.safeParse(value).success) {
-      setSaveError(t("structuredTable.pageTitleLimit"));
-      return;
-    }
-    const targetField = current.fields.find((item) => item.id === cell.fieldId);
-    const targetRecord = current.records.find((item) => item.id === cell.recordId);
-    const currentText = targetField && targetRecord ? displayCell(targetField, targetRecord.cells[cell.fieldId] ?? null) : null;
-    setSaveError(null);
-    if (currentText !== null && value === currentText) {
-      setEditing(null);
-      editingRef.current = null;
-      return;
-    }
     changeDocument(updateTableCell(current, cell.recordId, cell.fieldId, value));
     setEditing(null);
     editingRef.current = null;
@@ -770,12 +681,11 @@ export const TableEditorPane = ({
     }
   };
 
-  const saveDraft = async () => {
+  const save = async () => {
     const currentMemo = memoRef.current;
     const currentDocument = documentRef.current;
     if (!currentDocument || readOnly || savingRef.current) return false;
     if (editingRef.current) commitEditing(draftRef.current);
-    if (editingRef.current) return false;
     const nextDocument = documentRef.current;
     if (!nextDocument) return false;
     const next = { title: titleRef.current, document: nextDocument };
@@ -808,7 +718,7 @@ export const TableEditorPane = ({
       acknowledgeUploads(nextDocument);
       const hasNewChanges = titleRef.current !== next.title || documentRef.current !== next.document;
       setDirty(hasNewChanges);
-      if (!hasNewChanges) await onSaved(result.memo, Boolean(getTablePageField(nextDocument)));
+      if (!hasNewChanges) await onSaved(result.memo);
       return true;
     } catch (error) {
       setSaveFailed(true);
@@ -819,31 +729,7 @@ export const TableEditorPane = ({
       setSaving(false);
     }
   };
-  const save = () => {
-    if (savingRef.current && pendingSave.current) return pendingSave.current;
-    const request = saveDraft();
-    pendingSave.current = request;
-    return request;
-  };
   saveRef.current = () => { void save(); };
-
-  const openPage = async (recordId: string) => {
-    if (readOnly || !onOpenPage || openingRef.current) return;
-    openingRef.current = true;
-    setOpening(recordId);
-    setSaveError(null);
-    try {
-      if (savingRef.current) await pendingSave.current;
-      if (await save()) await onOpenPage(memo.id, recordId);
-    } catch (error) {
-      const code = error instanceof ApiRequestError ? error.code : null;
-      setSaveError(code === "row_page_trashed" ? t("structuredTable.pageTrashed")
-        : code === "row_page_title_invalid" ? t("structuredTable.pageTitleLimit") : t("workspaceDialogs.openMemoFailed"));
-    } finally {
-      setOpening(null);
-      openingRef.current = false;
-    }
-  };
 
   useEffect(() => {
     if (readOnly || !dirty || saving || saveFailed || editing) return;
@@ -890,16 +776,14 @@ export const TableEditorPane = ({
   const rows = visibleRecords;
   const rowIndices = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
   const editingIndex = editing ? rowIndices.get(editing.recordId) : undefined;
-  const inspectingIndex = inspecting ? rowIndices.get(inspecting.recordId) : undefined;
   const focusedIndex = focusedRecordId ? rowIndices.get(focusedRecordId) : undefined;
   // Unmounting a focused row can silently discard its input or break keyboard navigation.
   const rangeExtractor = useCallback((range: Range) => {
     const indices = new Set(defaultRangeExtractor(range));
     if (editingIndex !== undefined) indices.add(editingIndex);
-    if (inspectingIndex !== undefined) indices.add(inspectingIndex);
     if (focusedIndex !== undefined) indices.add(focusedIndex);
     return [...indices].sort((left, right) => left - right);
-  }, [editingIndex, focusedIndex, inspectingIndex]);
+  }, [editingIndex, focusedIndex]);
   const rowKey = useCallback((index: number) => rows[index]!.id, [rows]);
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -1023,7 +907,6 @@ export const TableEditorPane = ({
       field={field}
       record={record}
       active={editing?.recordId === record.id && editing.fieldId === field.id}
-      inspecting={inspecting?.recordId === record.id && inspecting.fieldId === field.id}
       readOnly={readOnly}
       memoId={memo.id}
       repository={repository}
@@ -1067,37 +950,11 @@ export const TableEditorPane = ({
         if (cell) draftRef.current = displayCell(field, record.cells[field.id] ?? null);
         setEditing(cell);
       }}
-      onInspect={setInspecting}
       onCommit={commitEditing}
       onDraft={(value) => { draftRef.current = value; }}
       onChange={changeDocument}
     />
   );
-
-  const renderPageTitle = (field: TableField, record: TableRecord) => {
-    const label = displayCell(field, record.cells[field.id] ?? null);
-    return (
-      <div className="group/page flex items-center gap-1">
-        <button type="button" disabled={!!opening} onClick={() => void openPage(record.id)}
-          className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded px-2 text-left text-sm hover:bg-muted focus-visible:ring-2">
-          <FileText aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate underline underline-offset-2">{opening === record.id ? "…" : label || t("common.untitledMemo")}</span>
-        </button>
-        <IconTooltip label={t("structuredTable.editPageTitle")}>
-          <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0 md:opacity-0 md:group-hover/page:opacity-100 md:focus-visible:opacity-100"
-            aria-label={t("structuredTable.editPageTitle")}
-            onClick={() => {
-              const nextCell = { recordId: record.id, fieldId: field.id };
-              editingRef.current = nextCell;
-              draftRef.current = label;
-              setEditing(nextCell);
-            }}>
-            <Pencil className="size-3.5" />
-          </Button>
-        </IconTooltip>
-      </div>
-    );
-  };
 
   const renderRecordActions = (recordId: string) => (
     <Tooltip>
@@ -1282,8 +1139,7 @@ export const TableEditorPane = ({
                   >
                     {document.fields.map((field) => (
                       <td key={field.id} className="border-b border-border/70 px-2 py-1 align-top">
-                        {field.page && onOpenPage && !readOnly && !(editing?.fieldId === field.id && editing.recordId === row.id)
-                          ? renderPageTitle(field, row) : renderRecordCell(field, row)}
+                        {renderRecordCell(field, row)}
                       </td>
                     ))}
                     <td className="border-b border-border/70 px-2 py-1 align-top">{renderRecordActions(row.id)}</td>
